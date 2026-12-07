@@ -1,0 +1,74 @@
+name: Sync Upstream T3 Code
+
+on:
+  schedule:
+    # Sync with pingdotgg/t3code every 12 hours.
+    - cron: "0 */12 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: fork-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git remote add upstream "https://github.com/pingdotgg/t3code.git"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git fetch origin main
+          git checkout -B main origin/main
+
+      - name: Merge upstream main
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch upstream main
+          before="$(git rev-parse HEAD)"
+          upstream_sha="$(git rev-parse upstream/main)"
+
+          if git merge-base --is-ancestor "$upstream_sha" "$before"; then
+            echo "Already up to date with upstream ($upstream_sha)."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git merge upstream/main --no-edit -m "chore: sync upstream pingdotgg/t3code"; then
+            git push origin main
+            echo "Merged upstream $upstream_sha cleanly and pushed."
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
+          else
+            conflicts="$(git diff --name-only --diff-filter=U | tr '\n' ', ')"
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "conflicts=$conflicts" >> "$GITHUB_OUTPUT"
+            echo "upstream_sha=$upstream_sha" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Notify on merge conflict
+        if: failure() && steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "Upstream sync conflict (${{ steps.merge.outputs.upstream_sha }})" \
+            --body "Automatic merge of \`pingdotgg/t3code:main\` hit conflicts in: \`${{ steps.merge.outputs.conflicts }}\`. Pull \`upstream/main\` locally, resolve the conflict, and push to resume automatic syncs."

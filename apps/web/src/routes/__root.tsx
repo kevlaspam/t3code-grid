@@ -185,6 +185,7 @@ function RootRouteBranch() {
   }
 
   const isWelcome = pathname === "/welcome";
+  const isGrid = pathname === "/grid";
   if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
     return <Outlet />;
   }
@@ -221,7 +222,7 @@ function RootRouteBranch() {
   const appShell = (
     <CommandPalette>
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <AppSidebarLayout showSidebar={!isWelcome}>
+      <AppSidebarLayout showSidebar={!isWelcome && !isGrid}>
         <Outlet />
       </AppSidebarLayout>
     </CommandPalette>

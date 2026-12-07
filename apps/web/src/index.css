@@ -2841,3 +2841,23 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Scoped terminal grid pane layout overrides — never affect standard single-thread views. */
+[data-grid-pane] .chat-composer-lane {
+  padding-inline-start: 0.75rem;
+  padding-inline-end: 0.75rem;
+}
+[data-grid-pane] [data-chat-canvas] .messages-timeline-scroll {
+  padding-inline-start: 0.75rem;
+  padding-inline-end: 0.75rem;
+}
+[data-grid-pane][data-grid-density="compact"] .chat-composer-lane {
+  padding-inline-start: 0.5rem;
+  padding-inline-end: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+[data-grid-pane][data-grid-density="compact"] [data-chat-canvas] .messages-timeline-scroll {
+  padding-inline-start: 0.5rem;
+  padding-inline-end: 0.5rem;
+  font-size: 0.8125rem;
+}

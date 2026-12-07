@@ -1,0 +1,132 @@
+name: Build Fork Desktop Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build (all, windows, macos, linux)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/web/src/components/grid/**"
+      - "apps/web/src/gridStore.ts"
+      - "apps/web/src/routes/_chat.grid.tsx"
+      - "apps/desktop/package.json"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows
+            label: Windows x64
+            runner: windows-latest
+            script: dist:desktop:win:x64
+            rust_target: x86_64-pc-windows-msvc
+            artifact_glob: "release/*.exe"
+          - id: macos
+            label: macOS arm64
+            runner: macos-15
+            script: dist:desktop:dmg:arm64
+            rust_target: aarch64-apple-darwin
+            artifact_glob: "release/*.dmg"
+          - id: linux
+            label: Linux x64
+            runner: ubuntu-latest
+            script: dist:desktop:linux
+            rust_target: x86_64-unknown-linux-gnu
+            artifact_glob: "release/*.AppImage"
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.platforms == 'all' ||
+      inputs.platforms == matrix.id
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Install Linux packaging deps
+        if: matrix.id == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libsecret-1-dev pkg-config imagemagick libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build desktop installer
+        shell: bash
+        run: vp run ${{ matrix.script }}
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.id }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: error
+
+  publish_release:
+    needs: build_desktop
+    if: always() && (needs.build_desktop.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish rolling latest-grid release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="latest-grid"
+          notes="Rolling desktop build of the unofficial T3 Code Grid fork (commit \`${GITHUB_SHA:0:8}\`). Includes Windows x64 installer, macOS arm64 DMG, and Linux AppImage."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+            gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
+          else
+            gh release create "$tag" release-assets/* \
+              --title "T3 Code Grid (Latest)" \
+              --notes "$notes" \
+              --target "$GITHUB_SHA"
+          fi

@@ -379,6 +379,30 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     };
   }, [keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- global Mod+Shift+G shortcut to toggle thread grid mode
+  useEffect(() => {
+    const onGridToggle = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (isKeybindingCaptureTarget(event)) return;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        !event.altKey &&
+        event.code === "KeyG"
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (router.state.location.pathname === "/grid") {
+          void router.navigate({ to: "/" });
+        } else {
+          void router.navigate({ to: "/grid" });
+        }
+      }
+    };
+    window.addEventListener("keydown", onGridToggle, true);
+    return () => window.removeEventListener("keydown", onGridToggle, true);
+  }, [router]);
+
   // The control lives as long as the shell, so it carries the shell's commands. Created
   // once so re-renders never re-register them.
   const [appShellCommandsRef] = useState(
