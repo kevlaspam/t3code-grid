@@ -30,33 +30,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Select target platforms
+        id: set-matrix
+        shell: bash
+        env:
+          SELECTED: ${{ github.event_name == 'workflow_dispatch' && inputs.platforms || 'all' }}
+        run: |
+          set -euo pipefail
+          all='[
+            {"id":"windows","label":"Windows x64","runner":"windows-latest","script":"dist:desktop:win:x64","rust_target":"x86_64-pc-windows-msvc","artifact_glob":"release/*.exe"},
+            {"id":"macos","label":"macOS arm64","runner":"macos-15","script":"dist:desktop:dmg:arm64","rust_target":"aarch64-apple-darwin","artifact_glob":"release/*.dmg"},
+            {"id":"linux","label":"Linux x64","runner":"ubuntu-latest","script":"dist:desktop:linux","rust_target":"x86_64-unknown-linux-gnu","artifact_glob":"release/*.AppImage"}
+          ]'
+          if [[ "$SELECTED" == "all" ]]; then
+            matrix=$(jq -c '.' <<<"$all")
+          else
+            matrix=$(jq -c --arg id "$SELECTED" '[.[] | select(.id == $id)]' <<<"$all")
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   build_desktop:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: windows
-            label: Windows x64
-            runner: windows-latest
-            script: dist:desktop:win:x64
-            rust_target: x86_64-pc-windows-msvc
-            artifact_glob: "release/*.exe"
-          - id: macos
-            label: macOS arm64
-            runner: macos-15
-            script: dist:desktop:dmg:arm64
-            rust_target: aarch64-apple-darwin
-            artifact_glob: "release/*.dmg"
-          - id: linux
-            label: Linux x64
-            runner: ubuntu-latest
-            script: dist:desktop:linux
-            rust_target: x86_64-unknown-linux-gnu
-            artifact_glob: "release/*.AppImage"
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platforms == 'all' ||
-      inputs.platforms == matrix.id
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     name: Build ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
