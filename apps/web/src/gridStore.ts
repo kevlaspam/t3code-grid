@@ -20,12 +20,20 @@ export interface GridPaneSlot {
 interface GridStoreState {
   readonly preset: GridLayoutPreset;
   readonly density: GridDensity;
+  readonly hidePaneComposers: boolean;
+  readonly voiceAutoSend: boolean;
+  readonly voiceSpeakStatus: boolean;
+  readonly voiceTarget: "focused" | "all";
   readonly slots: ReadonlyArray<GridPaneSlot>;
   readonly focusedSlotId: string | null;
   readonly zoomedSlotId: string | null;
   readonly initializedOnce: boolean;
   setPreset: (preset: GridLayoutPreset) => void;
   setDensity: (density: GridDensity) => void;
+  setHidePaneComposers: (hide: boolean) => void;
+  setVoiceAutoSend: (autoSend: boolean) => void;
+  setVoiceSpeakStatus: (speak: boolean) => void;
+  setVoiceTarget: (target: "focused" | "all") => void;
   assignThread: (slotId: string, threadRef: ScopedThreadRef) => void;
   clearSlot: (slotId: string) => void;
   addSlot: (threadRef?: ScopedThreadRef | null) => string | null;
@@ -92,6 +100,10 @@ export const useGridStore = create<GridStoreState>()(
     (set, get) => ({
       preset: "2x2",
       density: "compact",
+      hidePaneComposers: false,
+      voiceAutoSend: true,
+      voiceSpeakStatus: true,
+      voiceTarget: "focused",
       slots: initialSlots,
       focusedSlotId: initialSlots[0]?.id ?? null,
       zoomedSlotId: null,
@@ -111,6 +123,10 @@ export const useGridStore = create<GridStoreState>()(
         }),
 
       setDensity: (density) => set({ density }),
+      setHidePaneComposers: (hidePaneComposers) => set({ hidePaneComposers }),
+      setVoiceAutoSend: (voiceAutoSend) => set({ voiceAutoSend }),
+      setVoiceSpeakStatus: (voiceSpeakStatus) => set({ voiceSpeakStatus }),
+      setVoiceTarget: (voiceTarget) => set({ voiceTarget }),
 
       assignThread: (slotId, threadRef) =>
         set((state) => {
@@ -308,6 +324,10 @@ export const useGridStore = create<GridStoreState>()(
       partialize: (state) => ({
         preset: state.preset,
         density: state.density,
+        hidePaneComposers: state.hidePaneComposers,
+        voiceAutoSend: state.voiceAutoSend,
+        voiceSpeakStatus: state.voiceSpeakStatus,
+        voiceTarget: state.voiceTarget,
         slots: state.slots,
         focusedSlotId: state.focusedSlotId,
         initializedOnce: state.initializedOnce,

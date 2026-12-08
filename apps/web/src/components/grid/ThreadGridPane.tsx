@@ -1,13 +1,17 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import {
   ArrowLeftRightIcon,
+  CheckIcon,
   ExternalLinkIcon,
   GitBranchIcon,
   Maximize2Icon,
   Minimize2Icon,
+  SquareIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -20,6 +24,8 @@ import { cn } from "../../lib/utils";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentShellHasSnapshot } from "../../state/shell";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import ChatView from "../ChatView";
 import { useOpenThreadFamily } from "../ThreadRouteView";
@@ -31,6 +37,7 @@ import { classifyGridThreadStatus } from "./gridThreads";
 import { ThreadGridSlotPicker } from "./ThreadGridSlotPicker";
 
 const GRID_DRAG_MIME = "application/x-t3-grid-slot";
+const EMPTY_PENDING_REQUESTS_ATOM = Atom.make({ approvals: [] as const, userInputs: [] as const });
 
 interface ThreadGridPaneProps {
   readonly slotId: string;
@@ -38,8 +45,10 @@ interface ThreadGridPaneProps {
   readonly threadRef: ScopedThreadRef | null;
   readonly isFocused: boolean;
   readonly isZoomed: boolean;
+  readonly isVoiceTarget: boolean;
   readonly canRemoveSlot: boolean;
   readonly density: GridDensity;
+  readonly hidePaneComposers: boolean;
 }
 
 export function ThreadGridPane({
@@ -48,21 +57,37 @@ export function ThreadGridPane({
   threadRef,
   isFocused,
   isZoomed,
+  isVoiceTarget,
   canRemoveSlot,
   density,
+  hidePaneComposers,
 }: ThreadGridPaneProps) {
   const gt = useGT();
   const navigate = useNavigate();
   const [swapping, setSwapping] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const focusSlot = useGridStore((state) => state.focusSlot);
   const toggleZoomSlot = useGridStore((state) => state.toggleZoomSlot);
   const clearSlot = useGridStore((state) => state.clearSlot);
   const removeSlot = useGridStore((state) => state.removeSlot);
   const swapSlots = useGridStore((state) => state.swapSlots);
+  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, {
+    label: "interrupt grid pane turn",
+    reportFailure: false,
+  });
+  const respondToApproval = useAtomCommand(threadEnvironment.respondToApproval, {
+    label: "approve grid pane request",
+    reportFailure: false,
+  });
 
   const shell = useQuietThreadShell(threadRef);
+  const pendingRequests = useAtomValue(
+    threadRef !== null
+      ? environmentThreadDetails.pendingRequestsAtom(threadRef)
+      : EMPTY_PENDING_REQUESTS_ATOM,
+  );
   const snapshotLoaded = useEnvironmentShellHasSnapshot(threadRef?.environmentId ?? null);
   useOpenThreadFamily(threadRef, snapshotLoaded && threadRef !== null && shell === null);
 
@@ -73,6 +98,43 @@ export function ThreadGridPane({
 
   const status = shell ? classifyGridThreadStatus(shell) : null;
   const needsAttention = status?.kind === "attention";
+  const isWorking = status?.kind === "working";
+  const approvableRequest =
+    pendingRequests?.approvals.find((item) => item.responseCapability === "live") ?? null;
+
+  const handleApprove = async () => {
+    if (!threadRef || !approvableRequest || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await respondToApproval({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: threadRef.threadId,
+          requestId: approvableRequest.requestId,
+          decision: "accept",
+        },
+      });
+    } catch {
+      // Failure is already ignored by reportFailure: false.
+    }
+    setActionBusy(false);
+  };
+
+  const handleStop = async () => {
+    if (!threadRef || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await interruptTurn({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: threadRef.threadId,
+        },
+      });
+    } catch {
+      // Failure is already ignored by reportFailure: false.
+    }
+    setActionBusy(false);
+  };
 
   const openFullThread = () => {
     if (!threadRef) return;
@@ -122,6 +184,7 @@ export function ThreadGridPane({
       data-grid-slot={slotId}
       data-grid-slot-index={slotNumber}
       data-grid-focused={isFocused ? "true" : "false"}
+      data-grid-voice-target={isVoiceTarget ? "true" : "false"}
       onPointerDownCapture={() => {
         if (!isFocused) focusSlot(slotId);
       }}
@@ -135,6 +198,7 @@ export function ThreadGridPane({
         "group/pane relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-background transition-shadow",
         "border border-border/70",
         isFocused && "border-primary/60 ring-1 ring-inset ring-primary/35",
+        isVoiceTarget && !isFocused && "border-info/60 ring-1 ring-inset ring-info/35",
         needsAttention && !isFocused && "border-warning/60 ring-1 ring-inset ring-warning/25",
         dragOver && "border-primary ring-2 ring-inset ring-primary/50",
       )}
@@ -154,7 +218,9 @@ export function ThreadGridPane({
             "inline-flex size-4 shrink-0 items-center justify-center rounded-xs font-mono text-3xs font-semibold tabular-nums",
             isFocused
               ? "bg-primary text-primary-foreground"
-              : "bg-muted-foreground/15 text-muted-foreground",
+              : isVoiceTarget
+                ? "bg-info text-info-foreground"
+                : "bg-muted-foreground/15 text-muted-foreground",
           )}
         >
           {slotNumber}
@@ -196,6 +262,43 @@ export function ThreadGridPane({
           className="flex shrink-0 items-center gap-0.5"
           onDoubleClick={(event) => event.stopPropagation()}
         >
+          {approvableRequest ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="micro"
+                  variant="warning-outline"
+                  disabled={actionBusy}
+                  aria-label={gt`Approve pending request`}
+                  onClick={() => void handleApprove()}
+                >
+                  <CheckIcon className="size-2.5" />
+                  <span>{gt`Approve`}</span>
+                </Button>
+              }
+              label={gt`Approve pending permission request`}
+              side="bottom"
+            />
+          ) : null}
+
+          {isWorking && threadRef ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-micro"
+                  variant="ghost-destructive"
+                  disabled={actionBusy}
+                  aria-label={gt`Stop agent`}
+                  onClick={() => void handleStop()}
+                >
+                  <SquareIcon className="size-2.5 fill-current" />
+                </Button>
+              }
+              label={gt`Stop running turn`}
+              side="bottom"
+            />
+          ) : null}
+
           {threadRef ? (
             <SharedTooltipTrigger
               render={
@@ -305,6 +408,7 @@ export function ThreadGridPane({
           data-side-chat-pane={threadRef.threadId}
           data-grid-pane=""
           data-grid-density={density}
+          data-grid-hide-composers={hidePaneComposers ? "true" : undefined}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           <BackgroundThreadContext value>

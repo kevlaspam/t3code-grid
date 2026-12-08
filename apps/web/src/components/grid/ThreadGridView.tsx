@@ -4,6 +4,8 @@ import { useGT } from "gt-react";
 import {
   LayersIcon,
   Maximize2Icon,
+  MessageSquareIcon,
+  MessageSquareOffIcon,
   Minimize2Icon,
   PanelLeftIcon,
   PlusIcon,
@@ -18,7 +20,8 @@ import { isElectron } from "../../env";
 import { MAX_GRID_SLOTS, useGridStore } from "../../gridStore";
 import { observeResize } from "../../lib/observeResize";
 import { cn, isMacPlatform } from "../../lib/utils";
-import { useVisibleThreadShells } from "../../state/entities";
+import { useProjects, useVisibleThreadShells } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -29,6 +32,7 @@ import {
   type GridLayoutPreset,
 } from "./gridLayout";
 import { classifyGridThreadStatus, sortThreadsForGrid, threadShellToRef } from "./gridThreads";
+import { ThreadGridCommandDock } from "./ThreadGridCommandDock";
 import { ThreadGridDrawer } from "./ThreadGridDrawer";
 import { ThreadGridPane } from "./ThreadGridPane";
 
@@ -48,15 +52,20 @@ export function ThreadGridView() {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [highlightedSlotIds, setHighlightedSlotIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const preset = useGridStore((state) => state.preset);
   const density = useGridStore((state) => state.density);
+  const hidePaneComposers = useGridStore((state) => state.hidePaneComposers);
   const slots = useGridStore((state) => state.slots);
   const focusedSlotId = useGridStore((state) => state.focusedSlotId);
   const zoomedSlotId = useGridStore((state) => state.zoomedSlotId);
   const initializedOnce = useGridStore((state) => state.initializedOnce);
   const setPreset = useGridStore((state) => state.setPreset);
   const setDensity = useGridStore((state) => state.setDensity);
+  const setHidePaneComposers = useGridStore((state) => state.setHidePaneComposers);
   const addSlot = useGridStore((state) => state.addSlot);
   const focusSlot = useGridStore((state) => state.focusSlot);
   const toggleZoomSlot = useGridStore((state) => state.toggleZoomSlot);
@@ -64,6 +73,8 @@ export function ThreadGridView() {
   const autoFillThreads = useGridStore((state) => state.autoFillThreads);
 
   const visibleThreads = useVisibleThreadShells();
+  const projects = useProjects();
+  const { environments } = useEnvironments();
   const sortedThreads = sortThreadsForGrid(visibleThreads);
 
   let workingCount = 0;
@@ -75,6 +86,11 @@ export function ThreadGridView() {
     const status = classifyGridThreadStatus(thread);
     if (status.kind === "working") workingCount += 1;
     else if (status.kind === "attention") attentionCount += 1;
+  }
+
+  const projectByKey = new Map<string, (typeof projects)[number]>();
+  for (const project of projects) {
+    projectByKey.set(`${project.environmentId}:${project.id}`, project);
   }
 
   // Auto-populate empty grid slots on the very first visit once threads load.
@@ -103,8 +119,8 @@ export function ThreadGridView() {
     return observeResize(node, update);
   }, []);
 
-  // Tmux-style keyboard navigation: Alt+1..9 jumps to pane, Mod+Shift+Enter zooms active pane.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcuts for grid pane focus and zoom
+  // Tmux-style keyboard navigation: Alt+1..9 jumps to pane, Mod+Shift+Enter zooms active pane, Mod+Shift+C toggles per-pane chatboxes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcuts for grid pane focus, zoom, and composer visibility
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -132,6 +148,13 @@ export function ThreadGridView() {
         return;
       }
 
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "c") {
+        event.preventDefault();
+        event.stopPropagation();
+        setHidePaneComposers(!hidePaneComposers);
+        return;
+      }
+
       if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
         const digitMatch = /^Digit([1-9])$/.exec(event.code);
         if (digitMatch) {
@@ -144,7 +167,9 @@ export function ThreadGridView() {
             if (zoomedSlotId !== null && zoomedSlotId !== targetSlot.id) {
               toggleZoomSlot(targetSlot.id);
             }
-            focusPaneComposer(targetSlot.id);
+            if (!hidePaneComposers) {
+              focusPaneComposer(targetSlot.id);
+            }
           }
         }
       }
@@ -152,7 +177,17 @@ export function ThreadGridView() {
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [clearZoom, drawerOpen, focusSlot, focusedSlotId, slots, toggleZoomSlot, zoomedSlotId]);
+  }, [
+    clearZoom,
+    drawerOpen,
+    focusSlot,
+    focusedSlotId,
+    hidePaneComposers,
+    setHidePaneComposers,
+    slots,
+    toggleZoomSlot,
+    zoomedSlotId,
+  ]);
 
   const layout = resolveAdaptiveGridLayout({
     preset,
@@ -163,6 +198,13 @@ export function ThreadGridView() {
   });
 
   const activeSlotId = slots.find((slot) => slot.id === focusedSlotId)?.id ?? slots[0]?.id ?? null;
+  const activeSlot = slots.find((slot) => slot.id === activeSlotId) ?? null;
+  const primaryEnvironmentId =
+    activeSlot?.threadRef?.environmentId ??
+    slots.find((slot) => slot.threadRef !== null)?.threadRef?.environmentId ??
+    environments[0]?.environmentId ??
+    null;
+
   const activeZoomedSlotId =
     zoomedSlotId !== null && slots.some((slot) => slot.id === zoomedSlotId) ? zoomedSlotId : null;
   const isMacDesktop = isElectron && isMacPlatform(navigator.platform);
@@ -288,6 +330,30 @@ export function ThreadGridView() {
               </Button>
             }
             label={gt`Add pane`}
+            side="bottom"
+          />
+
+          <SharedTooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant={hidePaneComposers ? "secondary" : "ghost-muted"}
+                aria-label={
+                  hidePaneComposers
+                    ? gt`Show per-pane chatboxes`
+                    : gt`Hide per-pane chatboxes (Command Dock only)`
+                }
+                aria-pressed={hidePaneComposers}
+                onClick={() => setHidePaneComposers(!hidePaneComposers)}
+              >
+                {hidePaneComposers ? <MessageSquareOffIcon /> : <MessageSquareIcon />}
+              </Button>
+            }
+            label={
+              hidePaneComposers
+                ? gt`Chatboxes hidden: Terminal-only mode (⌘⇧C to show)`
+                : gt`Hide per-pane chatboxes for maximum log space (⌘⇧C)`
+            }
             side="bottom"
           />
 
@@ -433,6 +499,7 @@ export function ThreadGridView() {
           const isHidden =
             (activeZoomedSlotId !== null && slot.id !== activeZoomedSlotId) ||
             (layout.mode === "tabs" && slot.id !== activeSlotId);
+          const isVoiceTarget = highlightedSlotIds.has(slot.id);
 
           if (isHidden) {
             return (
@@ -443,8 +510,10 @@ export function ThreadGridView() {
                   threadRef={slot.threadRef}
                   isFocused={false}
                   isZoomed={false}
+                  isVoiceTarget={isVoiceTarget}
                   canRemoveSlot={slots.length > 1}
                   density={density}
+                  hidePaneComposers={hidePaneComposers}
                 />
               </div>
             );
@@ -458,12 +527,23 @@ export function ThreadGridView() {
               threadRef={slot.threadRef}
               isFocused={slot.id === activeSlotId}
               isZoomed={slot.id === activeZoomedSlotId}
+              isVoiceTarget={isVoiceTarget}
               canRemoveSlot={slots.length > 1}
               density={density}
+              hidePaneComposers={hidePaneComposers}
             />
           );
         })}
       </main>
+
+      <ThreadGridCommandDock
+        slots={slots}
+        activeSlotId={activeSlotId}
+        shellByKey={shellByKey}
+        projectByKey={projectByKey}
+        primaryEnvironmentId={primaryEnvironmentId}
+        onHighlightedSlotIdsChange={setHighlightedSlotIds}
+      />
 
       <ThreadGridDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </div>

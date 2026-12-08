@@ -50,6 +50,7 @@ import {
   type RenderFailureProps,
 } from "./components/RenderErrorBoundary";
 import { ArchivedThreadsRouteScreen } from "./features/archive/ArchivedThreadsRouteScreen";
+import { GridCockpitScreen } from "./features/grid/GridCockpitScreen";
 import { ConnectOnboardingRouteScreen } from "./features/cloud/ConnectOnboardingRouteScreen";
 import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
 import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
@@ -321,6 +322,11 @@ const SETTINGS_SCREENS = {
   SettingsEnvironmentNew: createNativeStackScreen({
     screen: ConnectionsNewRouteScreen,
     linking: "settings/environment-new",
+    options: settingsPage(),
+  }),
+  GridCockpit: createNativeStackScreen({
+    screen: GridCockpitScreen,
+    linking: "grid",
     options: settingsPage(),
   }),
   SettingsArchive: createNativeStackScreen({

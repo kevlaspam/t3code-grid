@@ -1,0 +1,99 @@
+name: Build & Submit Fork iOS TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Your Apple Bundle ID (e.g. com.yourname.t3code.grid)"
+        required: true
+        type: string
+      apple_team_id:
+        description: "Your 10-character Apple Developer Team ID"
+        required: true
+        type: string
+      asc_app_id:
+        description: "App Store Connect App ID (numeric) for TestFlight auto-submit (optional)"
+        required: false
+        default: ""
+        type: string
+      auto_submit:
+        description: "Automatically submit built .ipa to TestFlight via EAS"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ios-testflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_and_submit_ios:
+    name: Build iOS & Submit to TestFlight
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      T3CODE_APP_NAME: "T3 Code Grid"
+      T3CODE_APP_SCHEME: t3code-grid
+      T3CODE_IOS_BUNDLE_ID: ${{ inputs.bundle_id }}
+      T3CODE_IOS_TEAM_ID: ${{ inputs.apple_team_id }}
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - name: Verify EXPO_TOKEN secret
+        shell: bash
+        run: |
+          if [ -z "${EXPO_TOKEN:-}" ]; then
+            echo "::error::Add an EXPO_TOKEN repository secret (from https://expo.dev/settings/access-tokens) to run EAS TestFlight builds."
+            exit 1
+          fi
+
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+          packager: npm
+
+      - name: Build iOS IPA on EAS
+        working-directory: apps/mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          eas build --platform ios --profile testflight --non-interactive --wait
+
+      - name: Submit latest build to TestFlight
+        if: inputs.auto_submit
+        working-directory: apps/mobile
+        shell: bash
+        env:
+          ASC_APP_ID: ${{ inputs.asc_app_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ASC_APP_ID" ]; then
+            eas submit --platform ios --latest --non-interactive
+          else
+            echo "Skipping auto-submit because asc_app_id was left blank. Submit manually from https://expo.dev."
+          fi

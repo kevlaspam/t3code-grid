@@ -1,0 +1,122 @@
+name: Build Fork Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "Android ABIs to bundle (arm64-v8a is fastest and covers modern phones)"
+        required: false
+        default: "arm64-v8a"
+        type: choice
+        options:
+          - arm64-v8a
+          - arm64-v8a,armeabi-v7a
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/mobile/**"
+      - ".github/workflows/fork-android-apk.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_android_apk:
+    name: Build Android Release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      T3CODE_APP_NAME: "T3 Code Grid"
+      T3CODE_APP_SCHEME: t3code-grid
+      T3CODE_ANDROID_PACKAGE: com.t3tools.t3code.grid
+      T3CODE_MOBILE_UPDATES_ENABLED: "0"
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_NO_TYPESCRIPT_SETUP: "1"
+      ORG_GRADLE_PROJECT_reactNativeArchitectures: ${{ github.event_name == 'workflow_dispatch' && inputs.abis || 'arm64-v8a' }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Configure Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: fork-android-gradle-${{ hashFiles('apps/mobile/package.json', 'apps/mobile/app.config.ts') }}
+          restore-keys: |
+            fork-android-gradle-
+
+      - name: Expo Prebuild (Android)
+        working-directory: apps/mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          vp exec expo prebuild --clean --platform android --no-install
+
+      - name: Assemble Release APK
+        working-directory: apps/mobile/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalRelease \
+            --no-daemon \
+            -PreactNativeArchitectures="${ORG_GRADLE_PROJECT_reactNativeArchitectures}"
+          mkdir -p "$RUNNER_TEMP/apk-out"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk-out/T3-Code-Grid-android.apk"
+          ls -lh "$RUNNER_TEMP/apk-out/T3-Code-Grid-android.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: ${{ runner.temp }}/apk-out/T3-Code-Grid-android.apk
+          if-no-files-found: error
+
+      - name: Publish APK to rolling latest-grid release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="latest-grid"
+          apk="$RUNNER_TEMP/apk-out/T3-Code-Grid-android.apk"
+          notes="Rolling multi-platform build of T3 Code Grid (commit \`${GITHUB_SHA:0:8}\`). Includes desktop installers (Windows x64 .exe, macOS arm64 .dmg, Linux .AppImage) and sideloadable Android APK."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            gh release create "$tag" "$apk" \
+              --title "T3 Code Grid (Latest)" \
+              --notes "$notes" \
+              --target "$GITHUB_SHA"
+          fi
